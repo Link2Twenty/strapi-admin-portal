@@ -3,7 +3,7 @@ import { useIntl } from "react-intl";
 import { useSelector } from "react-redux";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { get } from "./stubs/strapi-admin";
-import { cleanup, setup, showTargets, shown, sleep } from "./harness";
+import { cleanup, setup, showTargets, showText, shown, sleep } from "./harness";
 
 import type { InjectRouteOptions } from "../src/index";
 
@@ -439,6 +439,226 @@ describe("shared root", () => {
       .querySelectorAll<HTMLElement>(".injected")
       .forEach((el) => el.click());
     expect(onClick.mock.calls.flat().sort()).toEqual(["x", "y"]);
+  });
+});
+
+describe("position", () => {
+  const start = async (
+    position: InjectRouteOptions["position"],
+    Component: InjectRouteOptions["Component"] = label("X")
+  ) => {
+    const strapi = await setup({ path: "/admin/toggle" });
+    strapi.injections.registerRoute({
+      id: "x",
+      route: "/toggle",
+      selector: ".target",
+      position,
+      Component
+    });
+    await sleep();
+    return strapi;
+  };
+  const target = () => document.querySelector<HTMLElement>(".target")!;
+  const container = () => document.getElementById("x");
+
+  it.each([
+    ["after", () => target().nextSibling],
+    ["before", () => target().previousSibling],
+    ["prepend", () => target().firstChild],
+    ["append", () => target().lastChild],
+    ["replace", () => target().nextSibling]
+  ] as const)("%s, also when the target is swapped", async (position, find) => {
+    await start(position, createProbe().Component);
+    expect(shown()).toEqual(["{}#1"]);
+    expect(find()).toBe(container());
+
+    showTargets("two");
+    await sleep();
+    expect(shown()).toEqual(["{}#1"]);
+    expect(find()).toBe(container());
+  });
+
+  it.each(["prepend", "append"] as const)(
+    "%s survives the text of the target changing",
+    async (position) => {
+      const { injections } = await setup({ path: "/admin/text" });
+      injections.registerRoute({
+        id: "x",
+        route: "/text",
+        selector: ".target",
+        position,
+        Component: createProbe().Component
+      });
+      await sleep();
+      for (const text of ["Saving", "Saved"]) {
+        showText(text);
+        await sleep();
+        expect(shown()).toEqual(["{}#1"]);
+        expect(target().textContent).toBe(
+          position === "append" ? `${text}{}#1` : `{}#1${text}`
+        );
+        expect(target().contains(container())).toBe(true);
+      }
+    }
+  );
+
+  it("logs an unknown position", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await start("middle" as any);
+    expect(shown()).toEqual([]);
+    expect(error.mock.calls.flat().join(" ")).toContain("middle");
+  });
+
+  it("only hides a replaced target while the component is mounted", async () => {
+    const { injections } = await start("replace");
+    const first = target();
+    expect(first.style.display).toBe("none");
+
+    showTargets("two");
+    await sleep();
+    expect(target().style.display).toBe("none");
+    expect(first.style.display).toBe("");
+
+    injections.unregisterRoute("x");
+    await sleep();
+    expect(target().style.display).toBe("");
+  });
+
+  it("restores the inline style once nothing replaces the target", async () => {
+    const { injections, go } = await setup({ path: "/admin/b" });
+    const own = document.body.appendChild(document.createElement("div"));
+    own.className = "own";
+    own.style.display = "flex";
+    for (const id of ["x", "y"]) {
+      injections.registerRoute({
+        id,
+        route: id === "x" ? "/b" : ["/a", "/b"],
+        selector: ".own",
+        position: "replace",
+        Component: label(id)
+      });
+    }
+    await sleep();
+    expect(own.style.display).toBe("none");
+    await go("/a");
+    await sleep();
+    expect(shown()).toEqual(["y"]);
+    expect(own.style.display).toBe("none");
+    injections.unregisterRoute("y");
+    await sleep();
+    expect(own.style.display).toBe("flex");
+  });
+
+  it("keeps a replaced target visible if the component crashes", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const ignore = (event: Event) => event.preventDefault();
+    window.addEventListener("error", ignore);
+    let crash = () => {};
+    await start("replace", async () => ({
+      default: () => {
+        const [hasCrashed, set] = useState(false);
+        crash = () => set(true);
+        if (hasCrashed) throw new Error("crash");
+        return <em className="injected">X</em>;
+      }
+    }));
+    expect(target().style.display).toBe("none");
+    crash();
+    await sleep();
+    expect(shown()).toEqual([]);
+    expect(target().style.display).toBe("");
+    window.removeEventListener("error", ignore);
+  });
+
+  it("keeps a replaced target visible until the component is ready", async () => {
+    let resolve = () => {};
+    const Lazy = lazy(async () => {
+      await new Promise<void>((done) => (resolve = done));
+      return { default: () => <em className="injected">lazy</em> };
+    });
+    await start("replace", async () => ({ default: () => <Lazy /> }));
+    expect(target().style.display).toBe("");
+    resolve();
+    await sleep();
+    expect(shown()).toEqual(["lazy"]);
+    expect(target().style.display).toBe("none");
+  });
+});
+
+describe("flexible routes", () => {
+  it("matches any of several routes, as a new page each time", async () => {
+    const { Component } = createProbe();
+    const { injections, go } = await setup({ path: "/admin/toggle" });
+    injections.registerRoute({
+      route: ["/a", "/toggle"],
+      selector: ".target",
+      Component
+    });
+    await sleep();
+    expect(shown()).toEqual(["{}#1"]);
+    await go("/a");
+    await sleep();
+    expect(shown()).toEqual(["{}#2"]);
+    await go("/b");
+    await sleep();
+    expect(shown()).toEqual([]);
+  });
+
+  it("keeps a wildcard injection mounted between pages", async () => {
+    const { Component } = createProbe();
+    const { injections, go } = await setup();
+    injections.registerRoute({ route: "/*", selector: "#nav", Component });
+    await sleep();
+    await go("/item/1");
+    await sleep();
+    expect(shown()).toEqual(['{"*":"item/1"}#1']);
+  });
+
+  it("checks permissions again when the user changes", async () => {
+    mockPermissions([{ action: "read" }]);
+    const { log, Component } = createProbe();
+    const { injections, go } = await setup();
+    injections.registerRoute({
+      route: "/*",
+      selector: "#nav",
+      permissions: [{ action: "read" }] as any,
+      Component
+    });
+    await sleep();
+    expect(shown()).toHaveLength(1);
+
+    // The same user with a refreshed token
+    mockPermissions([{ action: "read" }]);
+    await go("/item/1");
+    await sleep();
+    expect(shown()).toEqual(['{"*":"item/1"}#1']);
+
+    localStorage.removeItem("jwtToken");
+    await go("/b");
+    await sleep();
+    expect(shown()).toEqual([]);
+    expect(log.unmounts).toBe(1);
+
+    mockPermissions([{ action: "other" }]);
+    await go("/a");
+    await sleep();
+    expect(shown()).toEqual([]);
+
+    mockPermissions([{ action: "read" }]);
+    await go("/b");
+    await sleep();
+    expect(shown()).toHaveLength(1);
+  });
+
+  it("warns about a wildcard that isn't at the end", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { injections } = await setup();
+    injections.registerRoute({
+      route: ["/a", "/x/*/y"],
+      selector: ".target",
+      Component: label("X")
+    });
+    expect(warn.mock.calls.flat().join(" ")).toContain("/x/*/y");
   });
 });
 

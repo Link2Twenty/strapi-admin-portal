@@ -21,10 +21,19 @@ export type ProvidersProps = {
 
 export type InjectionRoute = InjectRouteOptions & { id: string };
 
+/** Where to put the component in relation to the target element */
+export type InjectPosition =
+  | "before"
+  | "after"
+  | "prepend"
+  | "append"
+  | "replace";
+
 export type InjectRouteOptions = {
   id?: string;
-  route: string;
+  route: string | string[];
   selector: string;
+  position?: InjectPosition;
   // The props are the route parameters, which can't be known from here
   Component: () => Promise<{ default: ComponentType<any> }>;
   permissions?: Permission[];

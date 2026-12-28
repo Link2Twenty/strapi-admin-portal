@@ -49,8 +49,9 @@ export const InitialInjection = async (
  * Register an injection route to inject components into specific routes and DOM nodes in the Strapi admin
  * @param options the injection options, including:
  * @param options.id an optional id for the injection route (used for cleanup), if not provided a random id will be generated
- * @param options.route the route to inject into (e.g. '/me')
+ * @param options.route the route, or list of routes, to inject into (e.g. '/me')
  * @param options.selector the DOM selector to find the injection site (e.g. '#main-content form[method="put"] > :nth-child(2) > div > div > div:nth-child(2)')
+ * @param options.position where to put the component in relation to the injection site, after it by default
  * @param options.Component the React component to inject
  */
 export const registerInjectionRoute = (
@@ -71,6 +72,14 @@ export const registerInjectionRoute = (
       `Injection route with id ${id} already exists. Skipping registration.`
     );
     return;
+  }
+
+  for (const route of [options.route].flat()) {
+    if (splitPath(route).slice(0, -1).includes("*")) {
+      console.warn(
+        `Injection route ${route} will never match, a wildcard is only supported at the end.`
+      );
+    }
   }
 
   // if there is no id, we generate a random dom safe id
@@ -105,49 +114,84 @@ export const unregisterInjectionRoute = (id: string, app: StrapiExtenedApp) => {
   app.domInjections.routes.splice(index, 1);
 };
 
-/**
- * Simple route pattern matching to extract params (e.g. /content-type/:id)
- * @param pattern the route pattern to match against (e.g. '/content-type/:id')
- * @param path the actual path to test (e.g. '/content-type/123')
- * @returns an object of extracted params if the pattern matches the path, or null if it doesn't match
- */
-export const matchRoute = (pattern: string, path: string) => {
-  const patternParts = pattern.split("/").filter(Boolean);
-  const pathParts = path.split("/").filter(Boolean);
-  if (patternParts.length !== pathParts.length) return null;
+/** Decode a path segment, leaving it as it is when it isn't encoded properly */
+const decodeSegment = (segment: string) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
 
-  const params: Record<string, string> = {};
-  for (let i = 0; i < patternParts.length; i++) {
-    if (patternParts[i].startsWith(":")) {
-      params[patternParts[i].replace(/^:/, "")] = pathParts[i];
-    } else if (patternParts[i] !== pathParts[i]) {
-      return null;
+const splitPath = (path: string) => path.split("/").filter(Boolean);
+
+type RouteParams = Record<string, string>;
+
+/** Match the segments one by one, trying again without a segment if it is optional */
+const matchSegments = (
+  [segment, ...pattern]: string[],
+  path: string[],
+  params: RouteParams = {}
+): RouteParams | null => {
+  if (segment === undefined) return path.length === 0 ? params : null;
+  if (segment === "*" && pattern.length === 0) {
+    return { ...params, "*": path.join("/") };
+  }
+
+  const isOptional = segment.endsWith("?");
+  const name = isOptional ? segment.slice(0, -1) : segment;
+
+  if (path.length > 0) {
+    const [value, ...rest] = path;
+    const isParam = name.startsWith(":");
+
+    if (isParam || name === value) {
+      const matched = matchSegments(
+        pattern,
+        rest,
+        isParam ? { ...params, [name.slice(1)]: value } : params
+      );
+      if (matched) return matched;
     }
   }
-  return params;
+
+  return isOptional ? matchSegments(pattern, path, params) : null;
 };
 
 /**
- * Match a route pattern against a path, with or without the admin base path (e.g. '/me' and '/admin/me')
- * @param pattern the route pattern to match against
- * @param path the full path, including the base path
- * @param basename the base path the admin is served from (e.g. '/admin')
+ * Simple route pattern matching to extract params
+ * @param pattern the route pattern to match against, which supports params (e.g. '/content-type/:id'),
+ * optional segments (e.g. '/content-type/:id?') and a wildcard at the end (e.g. '/content-type/*')
+ * @param path the actual path to test (e.g. '/content-type/123')
  * @returns an object of extracted params if the pattern matches the path, or null if it doesn't match
  */
+export const matchRoute = (pattern: string, path: string) =>
+  matchSegments(splitPath(pattern), splitPath(path).map(decodeSegment));
+
+/**
+ * Match route patterns against a path, with or without the admin base path (e.g. '/me' and '/admin/me')
+ * @param patterns the route pattern, or a list of patterns of which the first match is used
+ * @param path the full path, including the base path
+ * @param basename the base path the admin is served from (e.g. '/admin')
+ * @returns an object of extracted params if a pattern matches the path, or null if none do
+ */
 export const matchAdminRoute = (
-  pattern: string,
+  patterns: string | string[],
   path: string,
   basename = "/"
 ) => {
-  const params = matchRoute(pattern, path);
-  if (params) return params;
-
   const base = basename.replace(/\/+$/, "");
-  if (!base || !`${path}/`.toLowerCase().startsWith(`${base}/`.toLowerCase())) {
-    return null;
+  const hasBase = `${path}/`.toLowerCase().startsWith(`${base}/`.toLowerCase());
+
+  for (const pattern of [patterns].flat()) {
+    // Without the base path first, so that it doesn't end up in the params or the wildcard
+    const params =
+      (hasBase && matchRoute(pattern, path.slice(base.length))) ||
+      matchRoute(pattern, path);
+    if (params) return params;
   }
 
-  return matchRoute(pattern, path.slice(base.length));
+  return null;
 };
 
 /**

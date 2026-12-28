@@ -100,8 +100,9 @@ Registers a component to be injected.
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `route` | `string` | The path pattern to target, with or without the admin base path (e.g., `/me` or `/admin/me`). Supports parameters (e.g., `/content-manager/:kind/:uid`). |
-| `selector` | `string` | A valid CSS selector. The library waits for this element to appear in the DOM, however long that takes, and mounts your component **after** it. |
+| `route` | `string \| string[]` | The path pattern to target, or a list of them, with or without the admin base path (e.g., `/me` or `/admin/me`). Supports parameters, optional segments and a wildcard, see [Route Matching](#route-matching--parameters). |
+| `selector` | `string` | A valid CSS selector. The library waits for this element to appear in the DOM, however long that takes, and mounts your component next to it, or in it. |
+| `position` | `string` (optional) | Where to put your component: `before` or `after` the element, `prepend` or `append` to put it inside at the start or end, or `replace` to show it instead of the element. Defaults to `after`. |
 | `Component` | `() => Promise<{ default: ComponentType }>` | A function that returns a dynamic import of your component. |
 | `permissions` | `Permission[]` (optional) | The Strapi permissions a user needs to see the component, e.g. `[{ action: 'plugin::content-manager.explorer.read', subject: 'api::article.article' }]`. They need all of them, and leaving out `subject` matches any. |
 | `id` | `string` (optional) | A unique identifier. If not provided, one is generated. Useful if you need to programmatically unregister the route later. |
@@ -116,19 +117,27 @@ The `route` property supports simplified pattern matching:
 - **Base Path**: The admin base path (`/admin` by default) is optional, so `/me` and `/admin/me` are equivalent.
 - **Parameters**: Segments starting with `:` are treated as parameters.
   - Example: `/content-manager/:kind/:uid` matches `/content-manager/collection-types/api::article.article`.
-  - The captured values (e.g. `kind`, `uid`) are passed as props to your injected component.
+  - The captured values (e.g. `kind`, `uid`) are decoded and passed as props to your injected component.
+- **Optional Segments**: Segments ending with `?` can be left out.
+  - Example: `/settings/users/:id?` matches both `/settings/users` and `/settings/users/1`.
+- **Wildcard**: A `*` at the end matches the rest of the path, including nothing at all.
+  - Example: `/content-manager/*` matches every page of the content manager. The rest of the path is passed as the `*` prop (`props['*']`).
+- **Multiple Routes**: Pass an array to use the same component on several pages. The first pattern that matches provides the parameters.
+  - Example: `['/me', '/settings/users/:id']`.
 
-> **Note**: The path is split by `/` and must match the segment count exactly. Partial matches are not supported.
+> **Note**: The path is split by `/`. Without optional segments or a wildcard, the segment count must match exactly.
 
 #### Component Lifecycle
 
 Your component is mounted for as long as the route matches and the target element is on the page:
 
 - **The target is removed**: Your component is unmounted, and mounted again (with fresh state) when the target returns.
-- **The target is replaced**: Your component moves to the new element and keeps its state, unless the route parameters changed too.
+- **The target is replaced**: Your component moves to the new element and keeps its state, unless the page (its path) changed too.
 - **Only the route parameters change**: If the target stays on the page, your component receives the new parameters as props and keeps its state.
 
 Permissions are checked and the component is loaded once per visit to a matching route. If access is denied or loading fails, it is tried again on the next navigation. The user's permissions are requested once and shared by every injection, until they log in again or their token is refreshed.
+
+With `position: 'replace'`, the element is hidden rather than removed, and only while your component is showing. If your component crashes, the element comes back.
 
 ### `unregisterRoute(id)`
 

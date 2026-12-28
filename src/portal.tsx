@@ -3,16 +3,18 @@ import { createRoot } from "react-dom/client";
 
 // Components
 import Boundary from "./boundary";
+import HideTarget from "./hideTarget";
 import Providers from "./providers";
 
 // Helpers
-import { matchAdminRoute, validatePermissions } from "./utils";
+import { getToken, matchAdminRoute, validatePermissions } from "./utils";
 
 // Types
 import type { ComponentType, ReactPortal } from "react";
 import type { Root } from "react-dom/client";
 import type {
   InjectionRoute,
+  InjectPosition,
   InjectPublicRouter,
   StrapiExtenedApp
 } from "./types";
@@ -22,17 +24,19 @@ const OWNED_ATTRIBUTE = "data-strapi-admin-portal";
 
 /** What we know about an injection for as long as its route matches the current page */
 type ActiveInjection = {
-  /** The navigation we last tried to load on, a failed or denied load is retried on the next one */
+  /** The navigation we last checked on whether the component has to be loaded (again) */
   loadKey: string;
+  /** The token the permissions were last checked with */
+  token?: string | null;
   status: "loading" | "ready" | "denied" | "failed";
   Component?: ComponentType<unknown>;
-  /** The element the component is mounted after */
-  target?: Element;
+  /** The element the component is mounted next to, or in */
+  target?: HTMLElement;
   container?: HTMLElement;
   /** Goes up when the component should start afresh rather than keep its state */
   instance: number;
-  /** The route params at the time the container was last placed */
-  placedParams?: string;
+  /** The path at the time the container was last placed */
+  placedPath?: string;
   /** What the portal was created for, so we only create a new one when something changed */
   portalKey?: string;
   /** The mounted component, if its target is on the page */
@@ -41,10 +45,33 @@ type ActiveInjection = {
 
 const isOwned = (container: Element) => container.hasAttribute(OWNED_ATTRIBUTE);
 
+/** Put the container next to the target, or in it */
+const insert: Record<
+  InjectPosition,
+  (target: Element, container: Element) => void
+> = {
+  before: (target, container) => target.before(container),
+  after: (target, container) => target.after(container),
+  prepend: (target, container) => target.prepend(container),
+  append: (target, container) => target.append(container),
+  // The target itself is hidden once the component is on the page
+  replace: (target, container) => target.after(container)
+};
+
+const isInside = (position?: InjectPosition) =>
+  position === "prepend" || position === "append";
+
 /** Check the container is still where we put it, React might have replaced either element since */
-const isPlaced = ({ target, container }: ActiveInjection) =>
-  Boolean(target?.isConnected && container?.isConnected) &&
-  (!isOwned(container!) || container!.parentNode === target!.parentNode);
+const isPlaced = (
+  { target, container }: ActiveInjection,
+  position?: InjectPosition
+) => {
+  if (!target?.isConnected || !container?.isConnected) return false;
+  if (!isOwned(container)) return true;
+  return (
+    container.parentNode === (isInside(position) ? target : target.parentNode)
+  );
+};
 
 const createElement = () => {
   const element = document.createElement("div");
@@ -90,23 +117,31 @@ export const createSync = (strapi: StrapiExtenedApp) => {
     );
   };
 
-  /** Forget an injection and take its container out of the page */
-  const deactivate = (options: InjectionRoute) => {
-    const container = active.get(options)?.container;
+  /** Unmount the component and take its container out of the page */
+  const unmount = (injection: ActiveInjection) => {
+    const { container } = injection;
     if (container && isOwned(container)) container.remove();
+    injection.portal = injection.portalKey = undefined;
+  };
+
+  /** Unmount and forget an injection */
+  const deactivate = (options: InjectionRoute) => {
+    const injection = active.get(options);
+    if (injection) unmount(injection);
     active.delete(options);
   };
 
   /** Load the component and check the permissions, then sync again to mount it */
   const load = async (options: InjectionRoute, injection: ActiveInjection) => {
     injection.status = "loading";
+    injection.token = getToken();
 
     try {
-      const [module, hasPermission] = await Promise.all([
-        options.Component(),
+      const [Component, hasPermission] = await Promise.all([
+        injection.Component ?? options.Component().then((m) => m.default),
         validatePermissions(options.permissions || [])
       ]);
-      injection.Component = module.default;
+      injection.Component = Component;
       injection.status = hasPermission ? "ready" : "denied";
     } catch (error) {
       injection.status = "failed";
@@ -117,7 +152,7 @@ export const createSync = (strapi: StrapiExtenedApp) => {
   };
 
   /**
-   * Put the container after the target, creating the container if needed
+   * Put the container in its position, creating the container if needed
    * @returns false if the target isn't on the page
    */
   const place = (options: InjectionRoute, injection: ActiveInjection) => {
@@ -126,7 +161,10 @@ export const createSync = (strapi: StrapiExtenedApp) => {
     const reusable = previous && isOwned(previous) ? previous : undefined;
     reusable?.remove();
 
-    const target = document.querySelector(options.selector);
+    const { position = "after" } = options;
+    if (!insert[position]) throw new Error(`Unknown position "${position}"`);
+
+    const target = document.querySelector<HTMLElement>(options.selector);
     if (!target) return false;
 
     let container = document.getElementById(options.id) ?? reusable;
@@ -136,14 +174,16 @@ export const createSync = (strapi: StrapiExtenedApp) => {
     }
 
     if (isOwned(container)) {
-      target.after(container);
+      insert[position](target, container);
     } else if (!adopted.has(container)) {
       adopted.add(container);
       container.replaceChildren();
     }
 
-    // A portal can't change container, so it needs a new one
-    if (container !== previous) injection.portalKey = undefined;
+    // The portal is tied to both of these, so it needs a new one
+    if (container !== previous || target !== injection.target) {
+      injection.portalKey = undefined;
+    }
 
     injection.target = target;
     injection.container = container;
@@ -171,46 +211,54 @@ export const createSync = (strapi: StrapiExtenedApp) => {
       return false;
     }
 
-    // 2. Load the component, once per visit unless it was denied or failed
+    // 2. Load the component, once per visit unless it was denied or failed. The permissions are also
+    //    checked again when the user changed, as a route with a wildcard can match all the while
     let injection = active.get(options);
     if (!injection) {
       injection = { loadKey: "", status: "failed", instance: 0 };
       active.set(options, injection);
     }
 
-    if (
-      (injection.status === "denied" || injection.status === "failed") &&
-      injection.loadKey !== location.key
-    ) {
+    if (injection.status !== "loading" && injection.loadKey !== location.key) {
       injection.loadKey = location.key;
-      load(options, injection);
+      const hasNewUser =
+        Boolean(options.permissions?.length) && injection.token !== getToken();
+      if (injection.status !== "ready" || hasNewUser) load(options, injection);
     }
 
     const { Component } = injection;
+    if (injection.status === "denied" || injection.status === "failed") {
+      unmount(injection);
+    }
     if (injection.status !== "ready" || !Component) return false;
 
-    // 3. Make sure the container is next to the target
+    // 3. Make sure the container is in position
     const paramsKey = JSON.stringify(params);
-    const wasPlaced = isPlaced(injection);
+    const wasPlaced = isPlaced(injection, options.position);
 
     if (!wasPlaced && !place(options, injection)) {
-      injection.portal = injection.portalKey = undefined;
+      unmount(injection);
       return true;
     }
 
-    // New params along with a new target means a new page, don't carry over state from the old one
-    if (!wasPlaced && injection.placedParams !== paramsKey) {
-      injection.placedParams = paramsKey;
+    // A new path along with a new target means a new page, don't carry over state from the old one
+    if (!wasPlaced && injection.placedPath !== location.pathname) {
+      injection.placedPath = location.pathname;
       injection.instance++;
     }
 
     // 4. Update the portal if something changed
     const portalKey = `${injection.instance}:${paramsKey}`;
     if (injection.portalKey !== portalKey) {
+      const component = <Component {...params} />;
       injection.portalKey = portalKey;
       injection.portal = createPortal(
         <Boundary key={injection.instance} id={options.id}>
-          <Component {...params} />
+          {options.position === "replace" ? (
+            <HideTarget target={injection.target!}>{component}</HideTarget>
+          ) : (
+            component
+          )}
         </Boundary>,
         injection.container!,
         options.id

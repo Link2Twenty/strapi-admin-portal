@@ -53,6 +53,16 @@ const TogglePage = () => {
   );
 };
 
+/** A page with a button whose text can be changed from the test, e.g. from Save to Saving */
+let setText: (text: string) => void = () => {};
+export const showText = (text: string) => flushSync(() => setText(text));
+
+const TextPage = () => {
+  const [text, set] = useState("Save");
+  setText = set;
+  return <button className="target">{text}</button>;
+};
+
 const ItemPage = () => {
   const { id } = useParams();
   return (
@@ -75,7 +85,8 @@ const routes: RouteObject[] = [
       { path: "a", element: <p className="target">A</p> },
       { path: "b", element: <p>B</p> },
       { path: "item/:id", element: <ItemPage /> },
-      { path: "toggle", element: <TogglePage /> }
+      { path: "toggle", element: <TogglePage /> },
+      { path: "text", element: <TextPage /> }
     ]
   }
 ];
