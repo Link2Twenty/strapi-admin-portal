@@ -10,7 +10,8 @@ It handles:
 - **Route Monitoring**: Only specific components mount when the admin route matches.
 - **Lazy Loading**: Components are loaded dynamically.
 - **Context**: Injected components have access to the Strapi Redux store and configurations via wrapped providers.
-- **Cleanup**: Automatically unmounts React roots to prevent memory leaks.
+- **Cleanup**: Automatically unmounts components to prevent memory leaks.
+- **Isolation**: A component that crashes is logged and removed, without affecting other injections or the admin.
 - **Re-rendering**: Components follow their target element when Strapi replaces it.
 
 ## Requirements
@@ -89,7 +90,7 @@ export default MyCustomButton;
 Initializes the portal system on the Strapi app instance.
 
 - **app**: The `StrapiApp` instance provided by `register`.
-- **Returns**: An object containing `registerRoute`, `unregisterRoute`, and internal state accessors.
+- **Returns**: An object containing `registerRoute`, `unregisterRoute`, and `routes`, the currently registered injections.
 
 ### `registerRoute(options)`
 
@@ -145,7 +146,7 @@ Imagine you want to add a "Terms of Service" reminder below the "Login" button o
      Component: () => import('./components/TermsReminder'),
    });
    ```
-3. **Result**: When you navigate to `/admin/auth/logine`, the library watches for the selector. Once found, it creates a new React root next to it and renders your component.
+3. **Result**: When you navigate to `/admin/auth/login`, the library watches for the selector. Once found, it renders your component right after it.
 
 ## Caveats
 

@@ -1,14 +1,11 @@
 import { createSync } from "./portal";
 import {
-  CONTAINER_ATTRIBUTE,
   InitialInjection,
-  refreshTheme,
   registerInjectionRoute,
   unregisterInjectionRoute
 } from "./utils";
 
 // Types
-import type { Root } from "react-dom/client";
 import type {
   domInjectionsProps,
   InjectRouteOptions,
@@ -31,7 +28,6 @@ export const initialiseInjections = (app: StrapiExtenedApp) => {
 
   const domInjections: domInjectionsProps = {
     routes: [],
-    roots: {},
     registerRoute: (options: InjectRouteOptions) => {
       registerInjectionRoute(options, app);
       sync();
@@ -39,27 +35,6 @@ export const initialiseInjections = (app: StrapiExtenedApp) => {
     unregisterRoute: (id: string) => {
       unregisterInjectionRoute(id, app);
       sync();
-    },
-    getRoot: (id: string) => app.domInjections?.roots[id],
-    setRoot: (id: string, root: Root) => {
-      if (!app.domInjections) return;
-      app.domInjections.roots[id] = root;
-    },
-    removeRoot: (id: string) => {
-      if (!app.domInjections) return;
-      const root = app.domInjections.roots[id];
-      if (root) {
-        // IMPORTANT: Unmount the root to clear memory, timers, and subscriptions
-        setTimeout(() => {
-          root.unmount();
-          if (app.store) refreshTheme(app.store);
-        }, 0);
-        delete app.domInjections.roots[id];
-
-        // Remove the container too, so that a later injection starts from a fresh one
-        const container = document.getElementById(id);
-        if (container?.hasAttribute(CONTAINER_ATTRIBUTE)) container.remove();
-      }
     }
   };
 

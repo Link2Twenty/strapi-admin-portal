@@ -6,9 +6,6 @@ import type {
 } from "./types";
 import type { Permission } from "@strapi/strapi/admin";
 
-/** Marks the containers created by this library, so we never remove an element we don't own */
-export const CONTAINER_ATTRIBUTE = "data-strapi-admin-portal";
-
 /** How often to check whether the Strapi router has been created (ms) */
 const ROUTER_POLL_INTERVAL = 50;
 
@@ -104,9 +101,6 @@ export const unregisterInjectionRoute = (id: string, app: StrapiExtenedApp) => {
   }
 
   app.domInjections.routes.splice(index, 1);
-
-  // Clean up root immediately if it exists
-  app.domInjections.removeRoot(id);
 };
 
 /**
@@ -152,27 +146,6 @@ export const matchAdminRoute = (
   }
 
   return matchRoute(pattern, path.slice(base.length));
-};
-
-/**
- * Force refresh the theme by toggling it to light, then dark, then back to the current theme.
- * This is a workaround to force the DesignSystemProvider to re-apply the theme,
- *  which is necessary when dynamically injecting components after the initial render.
- * @param store the Strapi app store, used to dispatch theme changes
- */
-export const refreshTheme = (store: StrapiExtenedApp["store"]) => {
-  const state = store?.getState();
-  const currentTheme = state?.admin_app?.theme?.currentTheme;
-
-  requestAnimationFrame(() => {
-    store?.dispatch({ type: "admin/setAppTheme", payload: "light" });
-  });
-  requestAnimationFrame(() => {
-    store?.dispatch({ type: "admin/setAppTheme", payload: "dark" });
-  });
-  requestAnimationFrame(() => {
-    store?.dispatch({ type: "admin/setAppTheme", payload: currentTheme });
-  });
 };
 
 /**

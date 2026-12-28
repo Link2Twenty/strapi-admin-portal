@@ -1,22 +1,24 @@
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 
 // Components
+import Boundary from "./boundary";
 import Providers from "./providers";
 
 // Helpers
-import {
-  CONTAINER_ATTRIBUTE,
-  matchAdminRoute,
-  validatePermissions
-} from "./utils";
+import { matchAdminRoute, validatePermissions } from "./utils";
 
 // Types
-import type { ComponentType } from "react";
+import type { ComponentType, ReactPortal } from "react";
+import type { Root } from "react-dom/client";
 import type {
   InjectionRoute,
   InjectPublicRouter,
   StrapiExtenedApp
 } from "./types";
+
+/** Marks the elements created by this library, so we never remove one we don't own */
+const OWNED_ATTRIBUTE = "data-strapi-admin-portal";
 
 /** What we know about an injection for as long as its route matches the current page */
 type ActiveInjection = {
@@ -31,34 +33,69 @@ type ActiveInjection = {
   instance: number;
   /** The route params at the time the container was last placed */
   placedParams?: string;
-  /** What was last rendered, so we only render again when something changed */
-  rendered?: string;
+  /** What the portal was created for, so we only create a new one when something changed */
+  portalKey?: string;
+  /** The mounted component, if its target is on the page */
+  portal?: ReactPortal;
 };
 
-const isOwned = (container: Element) =>
-  container.hasAttribute(CONTAINER_ATTRIBUTE);
+const isOwned = (container: Element) => container.hasAttribute(OWNED_ATTRIBUTE);
 
 /** Check the container is still where we put it, React might have replaced either element since */
 const isPlaced = ({ target, container }: ActiveInjection) =>
   Boolean(target?.isConnected && container?.isConnected) &&
   (!isOwned(container!) || container!.parentNode === target!.parentNode);
 
-const createContainer = (id: string) => {
-  const container = document.createElement("div");
-  container.id = id;
-  container.setAttribute(CONTAINER_ATTRIBUTE, "");
-  return container;
+const createElement = () => {
+  const element = document.createElement("div");
+  element.setAttribute(OWNED_ATTRIBUTE, "");
+  return element;
 };
 
 /**
  * Create the function that keeps the page in line with the registered injections. A component is
  * mounted for as long as its route matches and its target is on the page.
+ *
+ * Every component is rendered through a portal from a single React root. The root is never unmounted,
+ * as the admin loses its theme when a DesignSystemProvider unmounts.
  * @param strapi the Strapi admin app instance
  * @returns a function to call whenever the current route or the registered injections change
  */
 export const createSync = (strapi: StrapiExtenedApp) => {
   // Keyed by the registered options, so registering an id again never picks up the old state
-  const active = new WeakMap<InjectionRoute, ActiveInjection>();
+  const active = new Map<InjectionRoute, ActiveInjection>();
+
+  /** Existing elements we use as a container, they are emptied the first time only */
+  const adopted = new WeakSet<Element>();
+
+  let root: Root | undefined;
+  let portals: ReactPortal[] = [];
+
+  /** Render the portals, skipping the work if they are the same as last time */
+  const render = (next: ReactPortal[]) => {
+    if (
+      next.length === portals.length &&
+      next.every((portal, index) => portal === portals[index])
+    ) {
+      return;
+    }
+    portals = next;
+
+    // In the document because the design system renders its live regions here
+    root ??= createRoot(document.body.appendChild(createElement()));
+    root.render(
+      <Providers store={strapi.store!} configurations={strapi.configurations}>
+        {portals}
+      </Providers>
+    );
+  };
+
+  /** Forget an injection and take its container out of the page */
+  const deactivate = (options: InjectionRoute) => {
+    const container = active.get(options)?.container;
+    if (container && isOwned(container)) container.remove();
+    active.delete(options);
+  };
 
   /** Load the component and check the permissions, then sync again to mount it */
   const load = async (options: InjectionRoute, injection: ActiveInjection) => {
@@ -80,33 +117,33 @@ export const createSync = (strapi: StrapiExtenedApp) => {
   };
 
   /**
-   * Put the container after the target, creating the container and its React root if needed
+   * Put the container after the target, creating the container if needed
    * @returns false if the target isn't on the page
    */
   const place = (options: InjectionRoute, injection: ActiveInjection) => {
-    const domInjections = strapi.domInjections!;
-    const { container: previous } = injection;
-    const hasRoot = Boolean(domInjections.getRoot(options.id));
-
     // Take our container out first, so that it can't affect what the selector matches
-    if (previous && isOwned(previous)) previous.remove();
+    const previous = injection.container;
+    const reusable = previous && isOwned(previous) ? previous : undefined;
+    reusable?.remove();
 
     const target = document.querySelector(options.selector);
     if (!target) return false;
 
-    const reusable = hasRoot && previous && isOwned(previous) ? previous : null;
-    const container =
-      document.getElementById(options.id) ??
-      reusable ??
-      createContainer(options.id);
-
-    if (!hasRoot || container !== previous) {
-      domInjections.removeRoot(options.id);
-      domInjections.setRoot(options.id, createRoot(container));
-      injection.rendered = undefined;
+    let container = document.getElementById(options.id) ?? reusable;
+    if (!container) {
+      container = createElement();
+      container.id = options.id;
     }
 
-    if (isOwned(container)) target.after(container);
+    if (isOwned(container)) {
+      target.after(container);
+    } else if (!adopted.has(container)) {
+      adopted.add(container);
+      container.replaceChildren();
+    }
+
+    // A portal can't change container, so it needs a new one
+    if (container !== previous) injection.portalKey = undefined;
 
     injection.target = target;
     injection.container = container;
@@ -121,7 +158,6 @@ export const createSync = (strapi: StrapiExtenedApp) => {
     options: InjectionRoute,
     router: InjectPublicRouter["router"]
   ): boolean => {
-    const domInjections = strapi.domInjections!;
     const { location } = router.state;
     const params = matchAdminRoute(
       options.route,
@@ -131,8 +167,7 @@ export const createSync = (strapi: StrapiExtenedApp) => {
 
     // 1. Not on the target route, clean up if we were
     if (!params) {
-      active.delete(options);
-      domInjections.removeRoot(options.id);
+      deactivate(options);
       return false;
     }
 
@@ -156,27 +191,29 @@ export const createSync = (strapi: StrapiExtenedApp) => {
 
     // 3. Make sure the container is next to the target
     const paramsKey = JSON.stringify(params);
-    const wasPlaced =
-      Boolean(domInjections.getRoot(options.id)) && isPlaced(injection);
+    const wasPlaced = isPlaced(injection);
 
-    let rendered = "";
-    if (wasPlaced || place(options, injection)) {
-      // New params along with a new target means a new page, don't carry over state from the old one
-      if (!wasPlaced && injection.placedParams !== paramsKey) {
-        injection.placedParams = paramsKey;
-        injection.instance++;
-      }
-      rendered = `${injection.instance}:${paramsKey}`;
+    if (!wasPlaced && !place(options, injection)) {
+      injection.portal = injection.portalKey = undefined;
+      return true;
     }
 
-    // 4. Render if something changed. Without a target only the component is unmounted, unmounting
-    //    the providers would make the admin lose its theme (see refreshTheme)
-    if (injection.rendered !== rendered) {
-      injection.rendered = rendered;
-      domInjections.getRoot(options.id)?.render(
-        <Providers store={strapi.store!} configurations={strapi.configurations}>
-          {rendered && <Component key={injection.instance} {...params} />}
-        </Providers>
+    // New params along with a new target means a new page, don't carry over state from the old one
+    if (!wasPlaced && injection.placedParams !== paramsKey) {
+      injection.placedParams = paramsKey;
+      injection.instance++;
+    }
+
+    // 4. Update the portal if something changed
+    const portalKey = `${injection.instance}:${paramsKey}`;
+    if (injection.portalKey !== portalKey) {
+      injection.portalKey = portalKey;
+      injection.portal = createPortal(
+        <Boundary key={injection.instance} id={options.id}>
+          <Component {...params} />
+        </Boundary>,
+        injection.container!,
+        options.id
       );
     }
 
@@ -187,8 +224,15 @@ export const createSync = (strapi: StrapiExtenedApp) => {
     const { router } = strapi.router as unknown as Partial<InjectPublicRouter>;
     if (!strapi.domInjections || !router?.state?.location) return;
 
+    const { routes } = strapi.domInjections;
+
+    // Clean up after the routes that were unregistered
+    for (const options of [...active.keys()]) {
+      if (!routes.includes(options)) deactivate(options);
+    }
+
     let shouldObserve = false;
-    for (const options of [...strapi.domInjections.routes]) {
+    for (const options of routes) {
       try {
         if (syncInjection(options, router)) shouldObserve = true;
       } catch (error) {
@@ -198,6 +242,8 @@ export const createSync = (strapi: StrapiExtenedApp) => {
         console.error(`Failed to mount injection ${options.id}:`, error);
       }
     }
+
+    render(routes.flatMap((options) => active.get(options)?.portal ?? []));
 
     // Observing the same node again has no effect, so there is no need to keep track
     if (shouldObserve) {

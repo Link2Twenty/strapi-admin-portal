@@ -1,20 +1,20 @@
-import { useEffect, useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import { useSelector } from "react-redux";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, setup, showTargets, shown, sleep } from "./harness";
 
-const provider = vi.hoisted(() => ({ unmounts: 0 }));
+const provider = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
 
 vi.mock("@strapi/design-system", async () => {
   const React = await import("react");
   return {
     DesignSystemProvider: ({ children }: { children: React.ReactNode }) => {
-      React.useEffect(
-        () => () => {
+      React.useEffect(() => {
+        provider.mounts++;
+        return () => {
           provider.unmounts++;
-        },
-        []
-      );
+        };
+      }, []);
       return children;
     }
   };
@@ -114,6 +114,7 @@ describe("mounting", () => {
     const { injections } = await setup();
     const own = document.body.appendChild(document.createElement("div"));
     own.id = "own";
+    own.textContent = "placeholder";
     injections.registerRoute({
       id: "own",
       route: "/a",
@@ -297,6 +298,141 @@ describe("re-rendered targets", () => {
     await sleep();
     observer.disconnect();
     expect(mutations).not.toHaveBeenCalled();
+  });
+});
+
+describe("shared root", () => {
+  it("uses one provider for every injection, and never unmounts it", async () => {
+    provider.mounts = provider.unmounts = 0;
+    const { injections, go, dispatch } = await setup();
+    for (const text of ["X", "Y", "Z"]) {
+      injections.registerRoute({
+        id: text,
+        route: "/a",
+        selector: ".target",
+        Component: label(text)
+      });
+    }
+    await sleep();
+    expect(shown().sort()).toEqual(["X", "Y", "Z"]);
+
+    injections.unregisterRoute("X");
+    await sleep();
+    expect(shown().sort()).toEqual(["Y", "Z"]);
+    await go("/b");
+    await sleep();
+    expect(shown()).toEqual([]);
+
+    // Unmounting a DesignSystemProvider makes the admin lose its theme
+    expect(provider).toEqual({ mounts: 1, unmounts: 0 });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("does not re-render an injection when another one changes", async () => {
+    const renders = vi.fn();
+    const { injections } = await setup();
+    injections.registerRoute({
+      route: "/a",
+      selector: ".target",
+      Component: async () => ({
+        default: () => {
+          renders();
+          return <em className="injected">X</em>;
+        }
+      })
+    });
+    await sleep();
+    renders.mockClear();
+    injections.registerRoute({
+      id: "y",
+      route: "/a",
+      selector: ".target",
+      Component: label("Y")
+    });
+    await sleep();
+    injections.unregisterRoute("y");
+    await sleep();
+    expect(shown()).toEqual(["X"]);
+    expect(renders).not.toHaveBeenCalled();
+  });
+
+  it("contains a crash to the component that caused it", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const ignore = (event: Event) => event.preventDefault();
+    window.addEventListener("error", ignore);
+    provider.unmounts = 0;
+
+    const { injections, go } = await setup({ path: "/admin/item/1" });
+    injections.registerRoute({
+      route: "/item/:id",
+      selector: "#nav",
+      Component: createProbe().Component
+    });
+    injections.registerRoute({
+      id: "crashes",
+      route: "/item/:id",
+      selector: "#nav",
+      Component: async () => ({
+        default: (props: unknown) => {
+          if ((props as { id: string }).id === "1") throw new Error("crash");
+          return <em className="injected">recovered</em>;
+        }
+      })
+    });
+    await sleep();
+    expect(shown()).toEqual(['{"id":"1"}#1']);
+    expect(provider.unmounts).toBe(0);
+    expect(error.mock.calls.flat().join(" ")).toContain("injection crashes");
+
+    await go("/item/2");
+    await sleep();
+    expect(shown().sort()).toEqual(["recovered", '{"id":"2"}#1']);
+    window.removeEventListener("error", ignore);
+  });
+
+  it("does not hold up other injections when a component suspends", async () => {
+    let resolve = () => {};
+    const Lazy = lazy(async () => {
+      await new Promise<void>((done) => (resolve = done));
+      return { default: () => <em className="injected">lazy</em> };
+    });
+    const { injections } = await setup();
+    injections.registerRoute({
+      route: "/a",
+      selector: ".target",
+      Component: async () => ({ default: () => <Lazy /> })
+    });
+    injections.registerRoute({
+      route: "/a",
+      selector: ".target",
+      Component: label("Y")
+    });
+    await sleep();
+    expect(shown()).toEqual(["Y"]);
+    resolve();
+    await sleep();
+    expect(shown().sort()).toEqual(["Y", "lazy"]);
+  });
+
+  it("handles clicks in every injection", async () => {
+    const onClick = vi.fn();
+    const { injections } = await setup();
+    for (const name of ["x", "y"]) {
+      injections.registerRoute({
+        route: "/a",
+        selector: ".target",
+        Component: async () => ({
+          default: () => (
+            <button className="injected" onClick={() => onClick(name)} />
+          )
+        })
+      });
+    }
+    await sleep();
+    document
+      .querySelectorAll<HTMLElement>(".injected")
+      .forEach((el) => el.click());
+    expect(onClick.mock.calls.flat().sort()).toEqual(["x", "y"]);
   });
 });
 

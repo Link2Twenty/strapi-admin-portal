@@ -1,4 +1,3 @@
-import type { Root } from "react-dom/client";
 import type { Router } from "@remix-run/router";
 import type { Permission, StrapiApp } from "@strapi/strapi/admin";
 
@@ -31,10 +30,6 @@ export type InjectRouteOptions = {
 
 export interface domInjectionsProps {
   routes: InjectionRoute[];
-  roots: Record<string, Root>;
   registerRoute: (options: InjectRouteOptions) => void;
   unregisterRoute: (id: string) => void;
-  getRoot: (id: string) => Root | undefined;
-  setRoot: (id: string, root: Root) => void;
-  removeRoot: (id: string) => void;
 }
