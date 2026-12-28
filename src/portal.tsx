@@ -99,7 +99,10 @@ export const createSync = (strapi: StrapiExtenedApp) => {
   let portals: ReactPortal[] = [];
 
   /** Render the portals, skipping the work if they are the same as last time */
-  const render = (next: ReactPortal[]) => {
+  const render = (
+    next: ReactPortal[],
+    router: InjectPublicRouter["router"]
+  ) => {
     if (
       next.length === portals.length &&
       next.every((portal, index) => portal === portals[index])
@@ -111,7 +114,11 @@ export const createSync = (strapi: StrapiExtenedApp) => {
     // In the document because the design system renders its live regions here
     root ??= createRoot(document.body.appendChild(createElement()));
     root.render(
-      <Providers store={strapi.store!} configurations={strapi.configurations}>
+      <Providers
+        store={strapi.store!}
+        configurations={strapi.configurations}
+        router={router}
+      >
         {portals}
       </Providers>
     );
@@ -291,7 +298,10 @@ export const createSync = (strapi: StrapiExtenedApp) => {
       }
     }
 
-    render(routes.flatMap((options) => active.get(options)?.portal ?? []));
+    render(
+      routes.flatMap((options) => active.get(options)?.portal ?? []),
+      router
+    );
 
     // Observing the same node again has no effect, so there is no need to keep track
     if (shouldObserve) {

@@ -169,6 +169,17 @@ export const matchRoute = (pattern: string, path: string) =>
   matchSegments(splitPath(pattern), splitPath(path).map(decodeSegment));
 
 /**
+ * Take the admin base path off a path
+ * @returns the path without the base path, or null if it isn't in there
+ */
+export const stripBasename = (path: string, basename: string) => {
+  const base = basename.replace(/\/+$/, "");
+  const hasBase = `${path}/`.toLowerCase().startsWith(`${base}/`.toLowerCase());
+
+  return hasBase ? path.slice(base.length) || "/" : null;
+};
+
+/**
  * Match route patterns against a path, with or without the admin base path (e.g. '/me' and '/admin/me')
  * @param patterns the route pattern, or a list of patterns of which the first match is used
  * @param path the full path, including the base path
@@ -180,13 +191,12 @@ export const matchAdminRoute = (
   path: string,
   basename = "/"
 ) => {
-  const base = basename.replace(/\/+$/, "");
-  const hasBase = `${path}/`.toLowerCase().startsWith(`${base}/`.toLowerCase());
+  const pathInAdmin = stripBasename(path, basename);
 
   for (const pattern of [patterns].flat()) {
     // Without the base path first, so that it doesn't end up in the params or the wildcard
     const params =
-      (hasBase && matchRoute(pattern, path.slice(base.length))) ||
+      (pathInAdmin && matchRoute(pattern, pathInAdmin)) ||
       matchRoute(pattern, path);
     if (params) return params;
   }

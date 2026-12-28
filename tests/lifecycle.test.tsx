@@ -1,7 +1,10 @@
 import { lazy, useEffect, useState } from "react";
 import { useIntl } from "react-intl";
+import { renderToString } from "react-dom/server";
 import { useSelector } from "react-redux";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useConfigurations } from "../src/index";
 import { get } from "./stubs/strapi-admin";
 import { cleanup, setup, showTargets, showText, shown, sleep } from "./harness";
 
@@ -659,6 +662,118 @@ describe("flexible routes", () => {
       Component: label("X")
     });
     expect(warn.mock.calls.flat().join(" ")).toContain("/x/*/y");
+  });
+});
+
+describe("router", () => {
+  const Navigator = () => {
+    const navigate = useNavigate();
+    const { pathname, search } = useLocation();
+    return (
+      <>
+        <em className="injected">{pathname + search}</em>
+        <button id="push" onClick={() => navigate("/b?x=1")} />
+        <button
+          id="replace"
+          onClick={() => navigate("/item/1", { replace: true })}
+        />
+        <button id="back" onClick={() => navigate(-1)} />
+        <Link id="link" to="/a">
+          a
+        </Link>
+      </>
+    );
+  };
+
+  const click = async (id: string) => {
+    document
+      .getElementById(id)!
+      .dispatchEvent(
+        new MouseEvent("click", { bubbles: true, cancelable: true })
+      );
+    await sleep();
+  };
+  const url = () => window.location.pathname + window.location.search;
+
+  it.each([
+    ["/admin", "/admin"],
+    ["/nested/admin/", "/nested/admin"],
+    ["/", ""]
+  ])("navigates the admin served from %s", async (basename, base) => {
+    const { injections } = await setup({ path: `${base}/a`, basename });
+    injections.registerRoute({
+      route: "/*",
+      selector: "#nav",
+      Component: async () => ({ default: Navigator })
+    });
+    await sleep();
+    expect(shown()).toEqual(["/a"]);
+    expect(document.getElementById("link")?.getAttribute("href")).toBe(
+      `${base}/a`
+    );
+
+    await click("push");
+    expect(shown()).toEqual(["/b?x=1"]);
+    expect(url()).toBe(`${base}/b?x=1`);
+    expect(document.querySelector("p")?.textContent).toBe("B");
+
+    await click("replace");
+    expect(url()).toBe(`${base}/item/1`);
+    expect(document.querySelector(".target")?.textContent).toBe("item 1");
+
+    // The page before the one that was replaced
+    await click("back");
+    expect(url()).toBe(`${base}/a`);
+
+    await click("push");
+    await click("link");
+    expect(shown()).toEqual(["/a"]);
+    expect(document.querySelector("p")?.textContent).toBe("A");
+  });
+
+  it("does not re-render components that don't use the location", async () => {
+    const renders = vi.fn();
+    const { injections, go } = await setup();
+    injections.registerRoute({
+      route: "/a",
+      selector: "#nav",
+      Component: async () => ({
+        default: () => {
+          renders();
+          return <em className="injected">X</em>;
+        }
+      })
+    });
+    await sleep();
+    renders.mockClear();
+    await go("/a?page=2");
+    await sleep();
+    expect(shown()).toEqual(["X"]);
+    expect(renders).not.toHaveBeenCalled();
+  });
+});
+
+describe("useConfigurations", () => {
+  it("returns the configurations of the admin", async () => {
+    const { injections } = await setup({ translations: { en: { a: "b" } } });
+    injections.registerRoute({
+      route: "/a",
+      selector: ".target",
+      Component: async () => ({
+        default: () => (
+          <em className="injected">
+            {JSON.stringify(useConfigurations().translations)}
+          </em>
+        )
+      })
+    });
+    await sleep();
+    expect(shown()).toEqual(['{"en":{"a":"b"}}']);
+  });
+
+  it("explains where it can be used", () => {
+    const Outside = () => <>{Object.keys(useConfigurations())}</>;
+    expect(() => renderToString(<Outside />)).toThrow("injected component");
   });
 });
 

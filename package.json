@@ -49,7 +49,8 @@
     "@strapi/strapi": "^5.0.0",
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
-    "react-intl": "^6.0.0"
+    "react-intl": "^6.0.0",
+    "react-router-dom": "^6.0.0"
   },
   "devDependencies": {
     "@types/react": "^18.3.28",

@@ -12,6 +12,7 @@ import type {
   StrapiExtenedApp
 } from "./types";
 
+export { useConfigurations } from "./configurations";
 export type { InjectRouteOptions } from "./types";
 
 /**

@@ -17,6 +17,7 @@ export type ProvidersProps = {
   children: ReactNode;
   store: NonNullable<StrapiExtenedApp["store"]>;
   configurations: StrapiExtenedApp["configurations"];
+  router: Router;
 };
 
 export type InjectionRoute = InjectRouteOptions & { id: string };

@@ -1,9 +1,13 @@
 import { useSyncExternalStore, useState, useEffect, useMemo } from "react";
 
 // Components
+import AdminRouter from "./router";
 import { IntlProvider } from "react-intl";
 import { Provider as StoreProvider } from "react-redux";
 import { DesignSystemProvider } from "@strapi/design-system";
+
+// Helpers
+import { ConfigurationsContext } from "./configurations";
 
 // Types
 import type { ProvidersProps } from "./types";
@@ -11,7 +15,12 @@ import type { ProvidersProps } from "./types";
 /**
  * Providers component to wrap the injected components with necessary context providers (e.g. the Redux store, DesignSystemProvider, IntlProvider)
  */
-const Providers = ({ children, store, configurations }: ProvidersProps) => {
+const Providers = ({
+  children,
+  store,
+  configurations,
+  router
+}: ProvidersProps) => {
   const state = useSyncExternalStore(store.subscribe, store.getState);
 
   const themeName = state.admin_app.theme.currentTheme || "light";
@@ -52,7 +61,9 @@ const Providers = ({ children, store, configurations }: ProvidersProps) => {
     <StoreProvider store={store}>
       <DesignSystemProvider theme={themeObject} locale={locale}>
         <IntlProvider locale={locale} messages={appMessages}>
-          {children}
+          <ConfigurationsContext.Provider value={configurations}>
+            <AdminRouter router={router}>{children}</AdminRouter>
+          </ConfigurationsContext.Provider>
         </IntlProvider>
       </DesignSystemProvider>
     </StoreProvider>
