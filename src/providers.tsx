@@ -1,19 +1,26 @@
 import { useSyncExternalStore, useState, useEffect, useMemo } from "react";
 
 // Components
+import AdminRouter from "./router";
 import { IntlProvider } from "react-intl";
+import { Provider as StoreProvider } from "react-redux";
 import { DesignSystemProvider } from "@strapi/design-system";
 
 // Helpers
-import defaultsDeep from "lodash/defaultsDeep";
+import { ConfigurationsContext } from "./configurations";
 
 // Types
 import type { ProvidersProps } from "./types";
 
 /**
- * Providers component to wrap the injected components with necessary context providers (e.g. DesignSystemProvider, IntlProvider)
+ * Providers component to wrap the injected components with necessary context providers (e.g. the Redux store, DesignSystemProvider, IntlProvider)
  */
-const Providers = ({ children, store, configurations }: ProvidersProps) => {
+const Providers = ({
+  children,
+  store,
+  configurations,
+  router
+}: ProvidersProps) => {
   const state = useSyncExternalStore(store.subscribe, store.getState);
 
   const themeName = state.admin_app.theme.currentTheme || "light";
@@ -28,7 +35,7 @@ const Providers = ({ children, store, configurations }: ProvidersProps) => {
   );
 
   const appMessages = useMemo(
-    () => defaultsDeep(translations[locale], translations.en),
+    () => ({ ...translations.en, ...translations[locale] }),
     [locale, translations]
   );
 
@@ -51,11 +58,15 @@ const Providers = ({ children, store, configurations }: ProvidersProps) => {
   }, []);
 
   return (
-    <DesignSystemProvider theme={themeObject} locale={locale}>
-      <IntlProvider locale={locale} messages={appMessages}>
-        {children}
-      </IntlProvider>
-    </DesignSystemProvider>
+    <StoreProvider store={store}>
+      <DesignSystemProvider theme={themeObject} locale={locale}>
+        <IntlProvider locale={locale} messages={appMessages}>
+          <ConfigurationsContext.Provider value={configurations}>
+            <AdminRouter router={router}>{children}</AdminRouter>
+          </ConfigurationsContext.Provider>
+        </IntlProvider>
+      </DesignSystemProvider>
+    </StoreProvider>
   );
 };
 

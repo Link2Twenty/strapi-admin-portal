@@ -1,4 +1,4 @@
-import type { Root } from "react-dom/client";
+import type { ComponentType, ReactNode } from "react";
 import type { Router } from "@remix-run/router";
 import type { Permission, StrapiApp } from "@strapi/strapi/admin";
 
@@ -14,27 +14,34 @@ export type StrapiExtenedApp = StrapiApp & {
 };
 
 export type ProvidersProps = {
-  children: React.ReactNode;
+  children: ReactNode;
   store: NonNullable<StrapiExtenedApp["store"]>;
   configurations: StrapiExtenedApp["configurations"];
+  router: Router;
 };
 
 export type InjectionRoute = InjectRouteOptions & { id: string };
 
+/** Where to put the component in relation to the target element */
+export type InjectPosition =
+  | "before"
+  | "after"
+  | "prepend"
+  | "append"
+  | "replace";
+
 export type InjectRouteOptions = {
   id?: string;
-  route: string;
+  route: string | string[];
   selector: string;
-  Component: () => Promise<{ default: React.ComponentType<unknown> }>;
+  position?: InjectPosition;
+  // The props are the route parameters, which can't be known from here
+  Component: () => Promise<{ default: ComponentType<any> }>;
   permissions?: Permission[];
 };
 
 export interface domInjectionsProps {
   routes: InjectionRoute[];
-  roots: Record<string, Root>;
   registerRoute: (options: InjectRouteOptions) => void;
   unregisterRoute: (id: string) => void;
-  getRoot: (id: string) => Root | undefined;
-  setRoot: (id: string, root: Root) => void;
-  removeRoot: (id: string) => void;
 }

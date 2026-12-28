@@ -1,4 +1,4 @@
-import { portal } from "./portal";
+import { getFetchClient } from "@strapi/strapi/admin";
 
 // Types
 import type {
@@ -7,92 +7,51 @@ import type {
   StrapiExtenedApp
 } from "./types";
 import type { Permission } from "@strapi/strapi/admin";
-import type { RouterState } from "@remix-run/router";
+
+/** How often to check whether the Strapi router has been created (ms) */
+const ROUTER_POLL_INTERVAL = 50;
+
+/** How long to wait for the Strapi router before logging a warning (ms) */
+const ROUTER_WARNING_DELAY = 30000;
 
 /**
- * Inject extra components into the Me page
- * @param router the Strapi admin app
+ * Wait for the Strapi router, then sync the injections now and on every route change
+ * @param strapi the Strapi admin app
+ * @param sync the function that syncs the injections with the current page
  */
 export const InitialInjection = async (
-  strapi: StrapiExtenedApp
+  strapi: StrapiExtenedApp,
+  sync: () => void
 ): Promise<void> => {
   const router = strapi.router as unknown as InjectPublicRouter;
 
-  // Wait for the router to be ready
-  let attempts = 0;
-  while (!router?.router?.state?.location && attempts < 100) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    attempts++;
-  }
-
-  if (!router?.router?.state?.location) {
-    console.warn(
-      "Strapi router not ready after 5s, skipping injection initialization."
-    );
-    return;
-  }
-
-  // Subscribe to router changes to re-attach the button when navigating to the login page
-  router.router.subscribe((state) => attachRoutes(state, strapi));
-
-  // Initial attach
-  attachRoutes(router.router.state, strapi);
-};
-
-/**
- * Attach all registered injection routes for the current route
- * @param state the current router state
- * @param strapi the Strapi admin app instance, used to access the registered injection routes
- */
-const attachRoutes = (state: RouterState, strapi: StrapiExtenedApp) => {
-  const InjectionRoutes = strapi.domInjections?.routes || [];
-
-  Promise.all(InjectionRoutes.map((options) => portal(state, strapi, options)));
-};
-
-/**
- * Wait for the login form to be available in the DOM
- * @returns {Promise<Element | null>} the injection site element
- */
-export const getInjectionSite = (
-  selector: string,
-  timeout = 5000
-): Promise<Element | null> => {
-  return new Promise((resolve) => {
-    // 1. Check if element exists immediately
-    const element = document.querySelector(selector);
-    if (element) {
-      return resolve(element);
+  // Wait for the router to be ready. Strapi only creates it after every plugin has bootstrapped and
+  // the translations have loaded, which has no upper bound, so we keep waiting rather than give up
+  const startedAt = Date.now();
+  let hasWarned = false;
+  while (!router?.router?.state?.location) {
+    if (!hasWarned && Date.now() - startedAt > ROUTER_WARNING_DELAY) {
+      hasWarned = true;
+      console.warn(
+        `Strapi router not ready after ${ROUTER_WARNING_DELAY / 1000}s, injections will start once it is.`
+      );
     }
+    await new Promise((resolve) => setTimeout(resolve, ROUTER_POLL_INTERVAL));
+  }
 
-    // 2. Setup observer to watch for DOM changes
-    const observer = new MutationObserver(() => {
-      const element = document.querySelector(selector);
-      if (element) {
-        observer.disconnect();
-        resolve(element);
-      }
-    });
+  router.router.subscribe(sync);
 
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true
-    });
-
-    // 3. Fallback timeout
-    setTimeout(() => {
-      observer.disconnect();
-      resolve(null);
-    }, timeout);
-  });
+  // Initial sync
+  sync();
 };
 
 /**
  * Register an injection route to inject components into specific routes and DOM nodes in the Strapi admin
  * @param options the injection options, including:
  * @param options.id an optional id for the injection route (used for cleanup), if not provided a random id will be generated
- * @param options.route the route to inject into (e.g. '/me')
+ * @param options.route the route, or list of routes, to inject into (e.g. '/me')
  * @param options.selector the DOM selector to find the injection site (e.g. '#main-content form[method="put"] > :nth-child(2) > div > div > div:nth-child(2)')
+ * @param options.position where to put the component in relation to the injection site, after it by default
  * @param options.Component the React component to inject
  */
 export const registerInjectionRoute = (
@@ -115,6 +74,14 @@ export const registerInjectionRoute = (
     return;
   }
 
+  for (const route of [options.route].flat()) {
+    if (splitPath(route).slice(0, -1).includes("*")) {
+      console.warn(
+        `Injection route ${route} will never match, a wildcard is only supported at the end.`
+      );
+    }
+  }
+
   // if there is no id, we generate a random dom safe id
   const generatedId =
     id || `injection-${Math.random().toString(36).substring(2, 9)}`;
@@ -123,7 +90,7 @@ export const registerInjectionRoute = (
 };
 
 /**
- * Unregister an injection route by its id, removing the injected component from the DOM on the next route change
+ * Unregister an injection route by its id, removing the injected component from the DOM
  * @param id the id of the injection route to unregister
  * @param app the Strapi app instance
  */
@@ -145,52 +112,96 @@ export const unregisterInjectionRoute = (id: string, app: StrapiExtenedApp) => {
   }
 
   app.domInjections.routes.splice(index, 1);
+};
 
-  // Clean up root immediately if it exists
-  app.domInjections.removeRoot(id);
+/** Decode a path segment, leaving it as it is when it isn't encoded properly */
+const decodeSegment = (segment: string) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+const splitPath = (path: string) => path.split("/").filter(Boolean);
+
+type RouteParams = Record<string, string>;
+
+/** Match the segments one by one, trying again without a segment if it is optional */
+const matchSegments = (
+  [segment, ...pattern]: string[],
+  path: string[],
+  params: RouteParams = {}
+): RouteParams | null => {
+  if (segment === undefined) return path.length === 0 ? params : null;
+  if (segment === "*" && pattern.length === 0) {
+    return { ...params, "*": path.join("/") };
+  }
+
+  const isOptional = segment.endsWith("?");
+  const name = isOptional ? segment.slice(0, -1) : segment;
+
+  if (path.length > 0) {
+    const [value, ...rest] = path;
+    const isParam = name.startsWith(":");
+
+    if (isParam || name === value) {
+      const matched = matchSegments(
+        pattern,
+        rest,
+        isParam ? { ...params, [name.slice(1)]: value } : params
+      );
+      if (matched) return matched;
+    }
+  }
+
+  return isOptional ? matchSegments(pattern, path, params) : null;
 };
 
 /**
- * Simple route pattern matching to extract params (e.g. /content-type/:id)
- * @param pattern the route pattern to match against (e.g. '/content-type/:id')
+ * Simple route pattern matching to extract params
+ * @param pattern the route pattern to match against, which supports params (e.g. '/content-type/:id'),
+ * optional segments (e.g. '/content-type/:id?') and a wildcard at the end (e.g. '/content-type/*')
  * @param path the actual path to test (e.g. '/content-type/123')
  * @returns an object of extracted params if the pattern matches the path, or null if it doesn't match
  */
-export const matchRoute = (pattern: string, path: string) => {
-  const patternParts = pattern.split("/").filter(Boolean);
-  const pathParts = path.split("/").filter(Boolean);
-  if (patternParts.length !== pathParts.length) return null;
+export const matchRoute = (pattern: string, path: string) =>
+  matchSegments(splitPath(pattern), splitPath(path).map(decodeSegment));
 
-  const params: Record<string, string> = {};
-  for (let i = 0; i < patternParts.length; i++) {
-    if (patternParts[i].startsWith(":")) {
-      params[patternParts[i].replace(/^:/, "")] = pathParts[i];
-    } else if (patternParts[i] !== pathParts[i]) {
-      return null;
-    }
-  }
-  return params;
+/**
+ * Take the admin base path off a path
+ * @returns the path without the base path, or null if it isn't in there
+ */
+export const stripBasename = (path: string, basename: string) => {
+  const base = basename.replace(/\/+$/, "");
+  const hasBase = `${path}/`.toLowerCase().startsWith(`${base}/`.toLowerCase());
+
+  return hasBase ? path.slice(base.length) || "/" : null;
 };
 
 /**
- * Force refresh the theme by toggling it to light, then dark, then back to the current theme.
- * This is a workaround to force the DesignSystemProvider to re-apply the theme,
- *  which is necessary when dynamically injecting components after the initial render.
- * @param store the Strapi app store, used to dispatch theme changes
+ * Match route patterns against a path, with or without the admin base path (e.g. '/me' and '/admin/me')
+ * @param patterns the route pattern, or a list of patterns of which the first match is used
+ * @param path the full path, including the base path
+ * @param basename the base path the admin is served from (e.g. '/admin')
+ * @returns an object of extracted params if a pattern matches the path, or null if none do
  */
-export const refreshTheme = (store: StrapiExtenedApp["store"]) => {
-  const state = store?.getState();
-  const currentTheme = state?.admin_app?.theme?.currentTheme;
+export const matchAdminRoute = (
+  patterns: string | string[],
+  path: string,
+  basename = "/"
+) => {
+  const pathInAdmin = stripBasename(path, basename);
 
-  requestAnimationFrame(() => {
-    store?.dispatch({ type: "admin/setAppTheme", payload: "light" });
-  });
-  requestAnimationFrame(() => {
-    store?.dispatch({ type: "admin/setAppTheme", payload: "dark" });
-  });
-  requestAnimationFrame(() => {
-    store?.dispatch({ type: "admin/setAppTheme", payload: currentTheme });
-  });
+  for (const pattern of [patterns].flat()) {
+    // Without the base path first, so that it doesn't end up in the params or the wildcard
+    const params =
+      (pathInAdmin && matchRoute(pattern, pathInAdmin)) ||
+      matchRoute(pattern, path);
+    if (params) return params;
+  }
+
+  return null;
 };
 
 /**
@@ -221,6 +232,38 @@ export const getToken = (): string | null => {
   return fromCookie ?? null;
 };
 
+let cachedPermissions:
+  | { token: string; request: Promise<Permission[]> }
+  | undefined;
+
+/**
+ * Get the permissions of the current user. The request is shared by every injection, and only made
+ * again when the token changes (e.g. after logging in as another user) or when it failed
+ * @param token the JWT token of the current user
+ */
+const getUserPermissions = (token: string): Promise<Permission[]> => {
+  if (cachedPermissions?.token === token) return cachedPermissions.request;
+
+  // Strapi's own client uses the configured backend URL and refreshes expired tokens
+  const request = getFetchClient()
+    .get<{ data?: Permission[] }>("/admin/users/me/permissions")
+    .then(({ data: { data } }) => {
+      if (!Array.isArray(data)) {
+        throw new Error(
+          "Failed to fetch user permissions for permission check"
+        );
+      }
+      return data;
+    });
+
+  cachedPermissions = { token, request };
+  request.catch(() => {
+    if (cachedPermissions?.request === request) cachedPermissions = undefined;
+  });
+
+  return request;
+};
+
 /**
  * Validate if the user has the required permissions to view the injected component
  * @param requiredPermissions the permissions required to view the component
@@ -234,27 +277,17 @@ export const validatePermissions = async (
   try {
     const token = getToken();
 
-    if (!token) throw new Error("No auth token found");
+    // Not logged in, so there are no permissions to check
+    if (!token) return false;
 
-    const userPerms = await fetch("/admin/users/me/permissions", {
-      headers: { Authorization: `Bearer ${token}` }
-    }).then((res) => {
-      return res.json() as Promise<{ data: Permission[]; error?: any }>;
-    });
+    const userPermissions = await getUserPermissions(token);
 
-    if (!userPerms.data || userPerms.error) {
-      throw new Error("Failed to fetch user permissions for permission check");
-    }
-
-    const permArray = userPerms.data;
-    const permMap = new Map(permArray.map((up) => [up.action, up.subject]));
-
-    return requiredPermissions.every(({ action, subject }) => {
-      const hasAction = permMap.has(action);
-      const matchesSubject = !subject || permMap.get(action) === subject;
-
-      return hasAction && matchesSubject;
-    });
+    // A user can hold the same action for many subjects (e.g. read on several content types)
+    return requiredPermissions.every(({ action, subject }) =>
+      userPermissions.some(
+        (up) => up.action === action && (!subject || up.subject === subject)
+      )
+    );
   } catch (error) {
     console.error("Error validating permissions:", error);
     return false;
