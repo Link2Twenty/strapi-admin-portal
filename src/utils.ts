@@ -1,3 +1,5 @@
+import { getFetchClient } from "@strapi/strapi/admin";
+
 // Types
 import type {
   InjectPublicRouter,
@@ -176,6 +178,38 @@ export const getToken = (): string | null => {
   return fromCookie ?? null;
 };
 
+let cachedPermissions:
+  | { token: string; request: Promise<Permission[]> }
+  | undefined;
+
+/**
+ * Get the permissions of the current user. The request is shared by every injection, and only made
+ * again when the token changes (e.g. after logging in as another user) or when it failed
+ * @param token the JWT token of the current user
+ */
+const getUserPermissions = (token: string): Promise<Permission[]> => {
+  if (cachedPermissions?.token === token) return cachedPermissions.request;
+
+  // Strapi's own client uses the configured backend URL and refreshes expired tokens
+  const request = getFetchClient()
+    .get<{ data?: Permission[] }>("/admin/users/me/permissions")
+    .then(({ data: { data } }) => {
+      if (!Array.isArray(data)) {
+        throw new Error(
+          "Failed to fetch user permissions for permission check"
+        );
+      }
+      return data;
+    });
+
+  cachedPermissions = { token, request };
+  request.catch(() => {
+    if (cachedPermissions?.request === request) cachedPermissions = undefined;
+  });
+
+  return request;
+};
+
 /**
  * Validate if the user has the required permissions to view the injected component
  * @param requiredPermissions the permissions required to view the component
@@ -189,21 +223,14 @@ export const validatePermissions = async (
   try {
     const token = getToken();
 
-    if (!token) throw new Error("No auth token found");
+    // Not logged in, so there are no permissions to check
+    if (!token) return false;
 
-    const userPerms = await fetch("/admin/users/me/permissions", {
-      headers: { Authorization: `Bearer ${token}` }
-    }).then((res) => {
-      return res.json() as Promise<{ data: Permission[]; error?: any }>;
-    });
-
-    if (!userPerms.data || userPerms.error) {
-      throw new Error("Failed to fetch user permissions for permission check");
-    }
+    const userPermissions = await getUserPermissions(token);
 
     // A user can hold the same action for many subjects (e.g. read on several content types)
     return requiredPermissions.every(({ action, subject }) =>
-      userPerms.data.some(
+      userPermissions.some(
         (up) => up.action === action && (!subject || up.subject === subject)
       )
     );

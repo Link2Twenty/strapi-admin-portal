@@ -1,7 +1,11 @@
 import { lazy, useEffect, useState } from "react";
+import { useIntl } from "react-intl";
 import { useSelector } from "react-redux";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { get } from "./stubs/strapi-admin";
 import { cleanup, setup, showTargets, shown, sleep } from "./harness";
+
+import type { InjectRouteOptions } from "../src/index";
 
 const provider = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
 
@@ -46,12 +50,14 @@ const label = (text: string) => async () => ({
   default: () => <em className="injected">{text}</em>
 });
 
-/** Mock the user's permissions, returning the fetch spy */
+let session = 0;
+
+/** Log in as a new user with these permissions */
 const mockPermissions = (data: object[], delay = 0) => {
-  localStorage.setItem("jwtToken", '"token"');
-  return vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+  localStorage.setItem("jwtToken", JSON.stringify(`token-${++session}`));
+  return get.mockReset().mockImplementation(async () => {
     await sleep(delay);
-    return new Response(JSON.stringify({ data }));
+    return { data: { data } };
   });
 };
 
@@ -171,7 +177,7 @@ describe("navigating", () => {
   });
 
   it("does not remount or re-check permissions when only the query changes", async () => {
-    const fetch = mockPermissions([{ action: "read" }]);
+    const request = mockPermissions([{ action: "read" }]);
     const { Component } = createProbe();
     const { injections, go } = await setup();
     injections.registerRoute({
@@ -184,7 +190,7 @@ describe("navigating", () => {
     await go("/a?page=2");
     await sleep();
     expect(shown()).toEqual(["{}#1"]);
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("is removed when leaving, and comes back", async () => {
@@ -585,5 +591,116 @@ describe("permissions", () => {
     });
     await sleep();
     expect(shown()).toEqual(allowed ? ["X"] : []);
+  });
+
+  const registerMany = (
+    { registerRoute }: Awaited<ReturnType<typeof setup>>["injections"],
+    route = "/a"
+  ) => {
+    for (const text of ["X", "Y", "Z"]) {
+      registerRoute({
+        route,
+        selector: "#nav",
+        permissions: [{ action: "read" }] as any,
+        Component: label(text)
+      });
+    }
+  };
+
+  it("shares one request between injections and visits", async () => {
+    const request = mockPermissions([{ action: "read" }]);
+    const { injections, go } = await setup();
+    registerMany(injections);
+    await sleep();
+    expect(shown()).toHaveLength(3);
+    await go("/b");
+    await go("/a");
+    await sleep();
+    expect(shown()).toHaveLength(3);
+    expect(request.mock.calls).toEqual([["/admin/users/me/permissions"]]);
+  });
+
+  it("requests again for another user", async () => {
+    mockPermissions([{ action: "read" }]);
+    const { injections, go } = await setup();
+    registerMany(injections);
+    await sleep();
+    expect(shown()).toHaveLength(3);
+
+    await go("/b");
+    const request = mockPermissions([{ action: "other" }]);
+    await go("/a");
+    await sleep();
+    expect(shown()).toEqual([]);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("tries again on the next navigation after a failed request", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const request = mockPermissions([{ action: "read" }]);
+    request.mockRejectedValueOnce(new Error("offline"));
+    const { injections, go } = await setup();
+    registerMany(injections);
+    await sleep();
+    expect(shown()).toEqual([]);
+    expect(error).toHaveBeenCalled();
+
+    await go("/a?retry");
+    await sleep();
+    expect(shown()).toHaveLength(3);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("denies without a request when logged out, then mounts after login", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    get.mockReset();
+    localStorage.removeItem("jwtToken");
+    const { injections, go } = await setup();
+    registerMany(injections);
+    await sleep();
+    expect(shown()).toEqual([]);
+    expect(get).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+
+    mockPermissions([{ action: "read" }]);
+    await go("/a?loggedin");
+    await sleep();
+    expect(shown()).toHaveLength(3);
+  });
+});
+
+describe("types and translations", () => {
+  it("accepts components with typed props", async () => {
+    const Item = ({ id }: { id: string }) => <em className="injected">{id}</em>;
+    const options: InjectRouteOptions = {
+      route: "/item/:id",
+      selector: ".target",
+      Component: async () => ({ default: Item })
+    };
+    const { injections } = await setup({ path: "/admin/item/1" });
+    injections.registerRoute(options);
+    await sleep();
+    expect(shown()).toEqual(["1"]);
+  });
+
+  it("falls back to English, leaving Strapi's translations alone", async () => {
+    const translations = {
+      en: { a: "English a", b: "English b" },
+      fr: { a: "Français a" }
+    };
+    const { injections } = await setup({ locale: "fr", translations });
+    injections.registerRoute({
+      route: "/a",
+      selector: ".target",
+      Component: async () => ({
+        default: () => {
+          const { messages } = useIntl();
+          return <em className="injected">{`${messages.a}, ${messages.b}`}</em>;
+        }
+      })
+    });
+    await sleep();
+    expect(shown()).toEqual(["Français a, English b"]);
+    expect(translations.fr).toEqual({ a: "Français a" });
   });
 });

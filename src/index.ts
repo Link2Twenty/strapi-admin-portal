@@ -12,6 +12,8 @@ import type {
   StrapiExtenedApp
 } from "./types";
 
+export type { InjectRouteOptions } from "./types";
+
 /**
  * Initialise the injection system by adding the necessary properties and methods to the Strapi app instance
  * @param app the Strapi app instance

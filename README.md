@@ -17,7 +17,7 @@ It handles:
 ## Requirements
 
 - Strapi v5+ (This package uses the new admin APIs)
-- React 17/18
+- React 18
 
 ## Installation
 
@@ -102,8 +102,11 @@ Registers a component to be injected.
 |----------|------|-------------|
 | `route` | `string` | The path pattern to target, with or without the admin base path (e.g., `/me` or `/admin/me`). Supports parameters (e.g., `/content-manager/:kind/:uid`). |
 | `selector` | `string` | A valid CSS selector. The library waits for this element to appear in the DOM, however long that takes, and mounts your component **after** it. |
-| `Component` | `() => Promise<any>` | A function that returns a dynamic import of your component. |
+| `Component` | `() => Promise<{ default: ComponentType }>` | A function that returns a dynamic import of your component. |
+| `permissions` | `Permission[]` (optional) | The Strapi permissions a user needs to see the component, e.g. `[{ action: 'plugin::content-manager.explorer.read', subject: 'api::article.article' }]`. They need all of them, and leaving out `subject` matches any. |
 | `id` | `string` (optional) | A unique identifier. If not provided, one is generated. Useful if you need to programmatically unregister the route later. |
+
+The type of these options is exported as `InjectRouteOptions`.
 
 #### Route Matching & Parameters
 
@@ -125,7 +128,7 @@ Your component is mounted for as long as the route matches and the target elemen
 - **The target is replaced**: Your component moves to the new element and keeps its state, unless the route parameters changed too.
 - **Only the route parameters change**: If the target stays on the page, your component receives the new parameters as props and keeps its state.
 
-Permissions are checked and the component is loaded once per visit to a matching route. If access is denied or loading fails, it is tried again on the next navigation.
+Permissions are checked and the component is loaded once per visit to a matching route. If access is denied or loading fails, it is tried again on the next navigation. The user's permissions are requested once and shared by every injection, until they log in again or their token is refreshed.
 
 ### `unregisterRoute(id)`
 

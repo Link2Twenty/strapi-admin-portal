@@ -88,25 +88,33 @@ export const cleanup = async () => {
   document.body.innerHTML = "";
 };
 
-type SetupOptions = { path?: string; basename?: string; delay?: number };
+type SetupOptions = {
+  path?: string;
+  basename?: string;
+  delay?: number;
+  locale?: string;
+  translations?: Record<string, Record<string, string>>;
+};
 
 /** Start a minimal stand-in for the Strapi admin, using the real router and React */
 export const setup = async ({
   path = "/admin/a",
   basename = "/admin",
-  delay = 0
+  delay = 0,
+  locale = "en",
+  translations = { en: {} }
 }: SetupOptions = {}) => {
   window.history.replaceState(null, "", path);
   const mountNode = document.body.appendChild(document.createElement("div"));
 
   const state = {
-    admin_app: { theme: { currentTheme: "dark" }, language: { locale: "en" } }
+    admin_app: { theme: { currentTheme: "dark" }, language: { locale } }
   };
   const dispatch = vi.fn();
   const app = {
     router: {} as { router?: ReturnType<typeof createBrowserRouter> },
     configurations: {
-      translations: { en: {} },
+      translations,
       themes: { dark: {}, light: {} }
     },
     store: { getState: () => state, subscribe: () => () => {}, dispatch }
