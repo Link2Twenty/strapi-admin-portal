@@ -1,3 +1,4 @@
+import { createSync } from "./portal";
 import {
   CONTAINER_ATTRIBUTE,
   InitialInjection,
@@ -24,14 +25,21 @@ export const initialiseInjections = (app: StrapiExtenedApp) => {
 
   if (injections) return injections;
 
-  InitialInjection(app);
+  const sync = createSync(app);
+
+  InitialInjection(app, sync);
 
   const domInjections: domInjectionsProps = {
     routes: [],
     roots: {},
-    registerRoute: (options: InjectRouteOptions) =>
-      registerInjectionRoute(options, app),
-    unregisterRoute: (id: string) => unregisterInjectionRoute(id, app),
+    registerRoute: (options: InjectRouteOptions) => {
+      registerInjectionRoute(options, app);
+      sync();
+    },
+    unregisterRoute: (id: string) => {
+      unregisterInjectionRoute(id, app);
+      sync();
+    },
     getRoot: (id: string) => app.domInjections?.roots[id],
     setRoot: (id: string, root: Root) => {
       if (!app.domInjections) return;

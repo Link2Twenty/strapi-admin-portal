@@ -1,5 +1,3 @@
-import { portal } from "./portal";
-
 // Types
 import type {
   InjectPublicRouter,
@@ -7,7 +5,6 @@ import type {
   StrapiExtenedApp
 } from "./types";
 import type { Permission } from "@strapi/strapi/admin";
-import type { RouterState } from "@remix-run/router";
 
 /** Marks the containers created by this library, so we never remove an element we don't own */
 export const CONTAINER_ATTRIBUTE = "data-strapi-admin-portal";
@@ -19,11 +16,13 @@ const ROUTER_POLL_INTERVAL = 50;
 const ROUTER_WARNING_DELAY = 30000;
 
 /**
- * Inject extra components into the Me page
- * @param router the Strapi admin app
+ * Wait for the Strapi router, then sync the injections now and on every route change
+ * @param strapi the Strapi admin app
+ * @param sync the function that syncs the injections with the current page
  */
 export const InitialInjection = async (
-  strapi: StrapiExtenedApp
+  strapi: StrapiExtenedApp,
+  sync: () => void
 ): Promise<void> => {
   const router = strapi.router as unknown as InjectPublicRouter;
 
@@ -41,59 +40,10 @@ export const InitialInjection = async (
     await new Promise((resolve) => setTimeout(resolve, ROUTER_POLL_INTERVAL));
   }
 
-  // Subscribe to router changes to re-attach the button when navigating to the login page
-  router.router.subscribe((state) => attachRoutes(state, strapi));
+  router.router.subscribe(sync);
 
-  // Initial attach
-  attachRoutes(router.router.state, strapi);
-};
-
-/**
- * Attach all registered injection routes for the current route
- * @param state the current router state
- * @param strapi the Strapi admin app instance, used to access the registered injection routes
- */
-const attachRoutes = (state: RouterState, strapi: StrapiExtenedApp) => {
-  const InjectionRoutes = strapi.domInjections?.routes || [];
-
-  Promise.all(InjectionRoutes.map((options) => portal(state, strapi, options)));
-};
-
-/**
- * Wait for the login form to be available in the DOM
- * @returns {Promise<Element | null>} the injection site element
- */
-export const getInjectionSite = (
-  selector: string,
-  timeout = 5000
-): Promise<Element | null> => {
-  return new Promise((resolve) => {
-    // 1. Check if element exists immediately
-    const element = document.querySelector(selector);
-    if (element) {
-      return resolve(element);
-    }
-
-    // 2. Setup observer to watch for DOM changes
-    const observer = new MutationObserver(() => {
-      const element = document.querySelector(selector);
-      if (element) {
-        observer.disconnect();
-        resolve(element);
-      }
-    });
-
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true
-    });
-
-    // 3. Fallback timeout
-    setTimeout(() => {
-      observer.disconnect();
-      resolve(null);
-    }, timeout);
-  });
+  // Initial sync
+  sync();
 };
 
 /**
@@ -132,7 +82,7 @@ export const registerInjectionRoute = (
 };
 
 /**
- * Unregister an injection route by its id, removing the injected component from the DOM on the next route change
+ * Unregister an injection route by its id, removing the injected component from the DOM
  * @param id the id of the injection route to unregister
  * @param app the Strapi app instance
  */

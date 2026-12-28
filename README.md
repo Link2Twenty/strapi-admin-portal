@@ -11,6 +11,7 @@ It handles:
 - **Lazy Loading**: Components are loaded dynamically.
 - **Context**: Injected components have access to the Strapi Redux store and configurations via wrapped providers.
 - **Cleanup**: Automatically unmounts React roots to prevent memory leaks.
+- **Re-rendering**: Components follow their target element when Strapi replaces it.
 
 ## Requirements
 
@@ -99,7 +100,7 @@ Registers a component to be injected.
 | Property | Type | Description |
 |----------|------|-------------|
 | `route` | `string` | The path pattern to target, with or without the admin base path (e.g., `/me` or `/admin/me`). Supports parameters (e.g., `/content-manager/:kind/:uid`). |
-| `selector` | `string` | A valid CSS selector. The library waits for this element to appear in the DOM and mounts your component **after** it. |
+| `selector` | `string` | A valid CSS selector. The library waits for this element to appear in the DOM, however long that takes, and mounts your component **after** it. |
 | `Component` | `() => Promise<any>` | A function that returns a dynamic import of your component. |
 | `id` | `string` (optional) | A unique identifier. If not provided, one is generated. Useful if you need to programmatically unregister the route later. |
 
@@ -115,9 +116,19 @@ The `route` property supports simplified pattern matching:
 
 > **Note**: The path is split by `/` and must match the segment count exactly. Partial matches are not supported.
 
+#### Component Lifecycle
+
+Your component is mounted for as long as the route matches and the target element is on the page:
+
+- **The target is removed**: Your component is unmounted, and mounted again (with fresh state) when the target returns.
+- **The target is replaced**: Your component moves to the new element and keeps its state, unless the route parameters changed too.
+- **Only the route parameters change**: If the target stays on the page, your component receives the new parameters as props and keeps its state.
+
+Permissions are checked and the component is loaded once per visit to a matching route. If access is denied or loading fails, it is tried again on the next navigation.
+
 ### `unregisterRoute(id)`
 
-Removes a registered injection route.
+Removes a registered injection route, along with its component if it is mounted.
 
 - **id**: The unique identifier of the route to remove.
 
@@ -139,7 +150,7 @@ Imagine you want to add a "Terms of Service" reminder below the "Login" button o
 ## Caveats
 
 - **DOM Fragility**: Because this library relies on CSS selectors to find insertion points, updates to Strapi's UI (class names, structure) might break your selectors. Always double-check your selectors when upgrading Strapi versions.
-- **Performance**: The library uses `MutationObserver` to watch for DOM elements. While optimized, avoid watching broad selectors or having too many active watchers if possible.
+- **Performance**: The library uses a single `MutationObserver` to watch for DOM elements, which is only active while a registered route matches the current page. It reacts to elements being added or removed, not to attribute changes.
 
 ## License
 
