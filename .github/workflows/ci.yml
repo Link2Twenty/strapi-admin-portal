@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Strapi can change its admin at any time, so try the latest version every Monday
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  STRAPI_TELEMETRY_DISABLED: "true"
+
+jobs:
+  library:
+    name: Library
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  playground:
+    name: Playground (${{ matrix.strapi }} Strapi)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pull requests use the version in the lockfile, so they only fail because of their changes
+        strapi: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["latest"]' || '["pinned"]') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            playground/package-lock.json
+      - run: npm ci
+      - run: npm ci
+        working-directory: playground
+      - name: Update to the latest Strapi 5
+        if: matrix.strapi == 'latest'
+        run: npm install --no-audit --no-fund @strapi/strapi@5 && npm ls @strapi/strapi
+        working-directory: playground
+      - run: npm run install-library
+        working-directory: playground
+      - run: npm run typecheck
+        working-directory: playground
+      - run: npm run build
+        working-directory: playground
+      - run: npx playwright install --with-deps --only-shell chromium
+        working-directory: playground
+      - run: npm test
+        working-directory: playground
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report-${{ matrix.strapi }}
+          path: |
+            playground/playwright-report
+            playground/test-results
+          retention-days: 7
