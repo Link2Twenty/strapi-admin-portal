@@ -9,14 +9,14 @@
 It handles:
 - **Route Monitoring**: Only specific components mount when the admin route matches.
 - **Lazy Loading**: Components are loaded dynamically.
-- **Context**: Injected components have access to the Strapi Redux store and configurations via wrapped providers.
+- **Context**: Injected components have access to the Strapi Redux store, router, translations and configurations via wrapped providers.
 - **Cleanup**: Automatically unmounts components to prevent memory leaks.
 - **Isolation**: A component that crashes is logged and removed, without affecting other injections or the admin.
 - **Re-rendering**: Components follow their target element when Strapi replaces it.
 
 ## Requirements
 
-- Strapi v5+ (This package uses the new admin APIs)
+- Strapi v5 (This package uses the new admin APIs)
 - React 18
 
 ## Installation
@@ -63,7 +63,15 @@ export default {
 
 ### 2. Creating an Injected Component
 
-Your component is a standard React component. It will automatically be wrapped with Strapi's core providers (Store, Intl, etc.), so you can use standard hooks like `useIntl` or select from the store.
+Your component is a standard React component. It is rendered outside of Strapi's own React tree, so it is automatically wrapped with the providers it needs to use:
+
+- **Design system**: Components from `@strapi/design-system`, in the theme of the user.
+- **Translations**: `useIntl` from `react-intl`.
+- **Redux store**: `useSelector` and `useDispatch` from `react-redux`.
+- **Router**: `useNavigate`, `useLocation` and `Link` from `react-router-dom`. Use absolute paths without the admin base path, such as `/content-manager`.
+- **Configurations**: [`useConfigurations`](#useconfigurations) from this package.
+
+See [Unsupported Hooks](#unsupported-hooks) for the ones that don't work.
 
 ```tsx
 // src/admin/components/MyCustomButton.tsx
@@ -105,7 +113,7 @@ Registers a component to be injected.
 | `position` | `string` (optional) | Where to put your component: `before` or `after` the element, `prepend` or `append` to put it inside at the start or end, or `replace` to show it instead of the element. Defaults to `after`. |
 | `Component` | `() => Promise<{ default: ComponentType }>` | A function that returns a dynamic import of your component. |
 | `permissions` | `Permission[]` (optional) | The Strapi permissions a user needs to see the component, e.g. `[{ action: 'plugin::content-manager.explorer.read', subject: 'api::article.article' }]`. They need all of them, and leaving out `subject` matches any. |
-| `id` | `string` (optional) | A unique identifier. If not provided, one is generated. Useful if you need to programmatically unregister the route later. |
+| `id` | `string` (optional) | A unique identifier. If not provided, one is generated. Useful if you need to programmatically unregister the route later. A second injection with the same `id` is skipped with a warning.<br><br>It is also the DOM id of the element your component is rendered in. If the page already has an element with this id, that element is emptied and used instead, wherever it is. |
 
 The type of these options is exported as `InjectRouteOptions`.
 
@@ -135,7 +143,9 @@ Your component is mounted for as long as the route matches and the target elemen
 - **The target is replaced**: Your component moves to the new element and keeps its state, unless the page (its path) changed too.
 - **Only the route parameters change**: If the target stays on the page, your component receives the new parameters as props and keeps its state.
 
-Permissions are checked and the component is loaded once per visit to a matching route. If access is denied or loading fails, it is tried again on the next navigation. The user's permissions are requested once and shared by every injection, until they log in again or their token is refreshed.
+The component is loaded and its permissions are checked once per visit to a matching route. If access is denied or loading fails, it is tried again on the next navigation. Permissions are also checked again on the next navigation after the user's token has changed.
+
+The user's permissions are requested once and shared by every injection. A change to their role only has an effect after they reload the page, log in again or have their token refreshed.
 
 With `position: 'replace'`, the element is hidden rather than removed, and only while your component is showing. If your component crashes, the element comes back.
 
@@ -144,6 +154,22 @@ With `position: 'replace'`, the element is hidden rather than removed, and only 
 Removes a registered injection route, along with its component if it is mounted.
 
 - **id**: The unique identifier of the route to remove.
+
+### `useConfigurations()`
+
+Returns the configurations of the admin, such as `authLogo`, `menuLogo`, `locales`, `themes` and `translations`. It can only be used in an injected component.
+
+```tsx
+import { useConfigurations } from 'strapi-admin-portal';
+
+const Logo = () => {
+  const { menuLogo } = useConfigurations();
+
+  return <img src={menuLogo} alt="" />;
+};
+
+export default Logo;
+```
 
 ## Visual Example
 
@@ -163,7 +189,19 @@ Imagine you want to add a "Terms of Service" reminder below the "Login" button o
 ## Caveats
 
 - **DOM Fragility**: Because this library relies on CSS selectors to find insertion points, updates to Strapi's UI (class names, structure) might break your selectors. Always double-check your selectors when upgrading Strapi versions.
+- **React Router**: Don't wrap your component in a router of its own, as React Router doesn't allow one inside another.
 - **Performance**: The library uses a single `MutationObserver` to watch for DOM elements, which is only active while a registered route matches the current page. It reacts to elements being added or removed, not to attribute changes.
+
+### Unsupported Hooks
+
+Strapi doesn't make the providers of these hooks available in a way that can be used safely:
+
+- `useNotification`: Does nothing, without an error.
+- `useAuth` and `useStrapiApp`: Return `undefined`.
+- `useRBAC`: Throws an error. Use the `permissions` option to only show your component to certain users.
+- `useParams`: Is always empty. The route parameters are passed as props instead.
+- `useBlocker`, `useFetcher` and other data hooks of React Router: Throw an error.
+- `useQuery` from `react-query`: Throws an error, unless you wrap your component in a `QueryClientProvider`.
 
 ## License
 
