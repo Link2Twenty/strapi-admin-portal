@@ -5,9 +5,6 @@ import { IntlProvider } from "react-intl";
 import { Provider as StoreProvider } from "react-redux";
 import { DesignSystemProvider } from "@strapi/design-system";
 
-// Helpers
-import defaultsDeep from "lodash/defaultsDeep";
-
 // Types
 import type { ProvidersProps } from "./types";
 
@@ -29,7 +26,7 @@ const Providers = ({ children, store, configurations }: ProvidersProps) => {
   );
 
   const appMessages = useMemo(
-    () => defaultsDeep(translations[locale], translations.en),
+    () => ({ ...translations.en, ...translations[locale] }),
     [locale, translations]
   );
 
