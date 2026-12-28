@@ -1,0 +1,13 @@
+.cache/
+.strapi/
+.strapi-updater.json
+.tmp/
+.env
+build/
+dist/
+node_modules/
+playwright-report/
+test-results/
+types/generated/
+public/uploads/*
+!public/uploads/.gitkeep

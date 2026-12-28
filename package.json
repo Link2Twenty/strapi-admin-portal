@@ -41,6 +41,8 @@
     "dev": "tsup src/index.ts --format cjs,esm --watch --dts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
+    "playground": "npm run install-library --prefix playground && npm run develop --prefix playground",
+    "test:e2e": "npm run install-library --prefix playground && npm run build --prefix playground && npm test --prefix playground",
     "lint": "eslint src",
     "prepublishOnly": "npm run typecheck && npm test && npm run build"
   },

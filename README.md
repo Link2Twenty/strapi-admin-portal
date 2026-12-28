@@ -203,6 +203,10 @@ Strapi doesn't make the providers of these hooks available in a way that can be 
 - `useBlocker`, `useFetcher` and other data hooks of React Router: Throw an error.
 - `useQuery` from `react-query`: Throws an error, unless you wrap your component in a `QueryClientProvider`.
 
+## Contributing
+
+The repository has a [playground](https://github.com/Link2Twenty/strapi-admin-portal/tree/main/playground), a small Strapi application to try your changes in. Run `npm test` for the unit tests and `npm run test:e2e` for the tests in a real Strapi admin.
+
 ## License
 
 MIT
