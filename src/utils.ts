@@ -9,6 +9,15 @@ import type {
 import type { Permission } from "@strapi/strapi/admin";
 import type { RouterState } from "@remix-run/router";
 
+/** Marks the containers created by this library, so we never remove an element we don't own */
+export const CONTAINER_ATTRIBUTE = "data-strapi-admin-portal";
+
+/** How often to check whether the Strapi router has been created (ms) */
+const ROUTER_POLL_INTERVAL = 50;
+
+/** How long to wait for the Strapi router before logging a warning (ms) */
+const ROUTER_WARNING_DELAY = 30000;
+
 /**
  * Inject extra components into the Me page
  * @param router the Strapi admin app
@@ -18,18 +27,18 @@ export const InitialInjection = async (
 ): Promise<void> => {
   const router = strapi.router as unknown as InjectPublicRouter;
 
-  // Wait for the router to be ready
-  let attempts = 0;
-  while (!router?.router?.state?.location && attempts < 100) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    attempts++;
-  }
-
-  if (!router?.router?.state?.location) {
-    console.warn(
-      "Strapi router not ready after 5s, skipping injection initialization."
-    );
-    return;
+  // Wait for the router to be ready. Strapi only creates it after every plugin has bootstrapped and
+  // the translations have loaded, which has no upper bound, so we keep waiting rather than give up
+  const startedAt = Date.now();
+  let hasWarned = false;
+  while (!router?.router?.state?.location) {
+    if (!hasWarned && Date.now() - startedAt > ROUTER_WARNING_DELAY) {
+      hasWarned = true;
+      console.warn(
+        `Strapi router not ready after ${ROUTER_WARNING_DELAY / 1000}s, injections will start once it is.`
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, ROUTER_POLL_INTERVAL));
   }
 
   // Subscribe to router changes to re-attach the button when navigating to the login page
@@ -173,6 +182,29 @@ export const matchRoute = (pattern: string, path: string) => {
 };
 
 /**
+ * Match a route pattern against a path, with or without the admin base path (e.g. '/me' and '/admin/me')
+ * @param pattern the route pattern to match against
+ * @param path the full path, including the base path
+ * @param basename the base path the admin is served from (e.g. '/admin')
+ * @returns an object of extracted params if the pattern matches the path, or null if it doesn't match
+ */
+export const matchAdminRoute = (
+  pattern: string,
+  path: string,
+  basename = "/"
+) => {
+  const params = matchRoute(pattern, path);
+  if (params) return params;
+
+  const base = basename.replace(/\/+$/, "");
+  if (!base || !`${path}/`.toLowerCase().startsWith(`${base}/`.toLowerCase())) {
+    return null;
+  }
+
+  return matchRoute(pattern, path.slice(base.length));
+};
+
+/**
  * Force refresh the theme by toggling it to light, then dark, then back to the current theme.
  * This is a workaround to force the DesignSystemProvider to re-apply the theme,
  *  which is necessary when dynamically injecting components after the initial render.
@@ -246,15 +278,12 @@ export const validatePermissions = async (
       throw new Error("Failed to fetch user permissions for permission check");
     }
 
-    const permArray = userPerms.data;
-    const permMap = new Map(permArray.map((up) => [up.action, up.subject]));
-
-    return requiredPermissions.every(({ action, subject }) => {
-      const hasAction = permMap.has(action);
-      const matchesSubject = !subject || permMap.get(action) === subject;
-
-      return hasAction && matchesSubject;
-    });
+    // A user can hold the same action for many subjects (e.g. read on several content types)
+    return requiredPermissions.every(({ action, subject }) =>
+      userPerms.data.some(
+        (up) => up.action === action && (!subject || up.subject === subject)
+      )
+    );
   } catch (error) {
     console.error("Error validating permissions:", error);
     return false;

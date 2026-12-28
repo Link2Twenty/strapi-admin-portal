@@ -1,4 +1,5 @@
 import {
+  CONTAINER_ATTRIBUTE,
   InitialInjection,
   refreshTheme,
   registerInjectionRoute,
@@ -46,6 +47,10 @@ export const initialiseInjections = (app: StrapiExtenedApp) => {
           if (app.store) refreshTheme(app.store);
         }, 0);
         delete app.domInjections.roots[id];
+
+        // Remove the container too, so that a later injection starts from a fresh one
+        const container = document.getElementById(id);
+        if (container?.hasAttribute(CONTAINER_ATTRIBUTE)) container.remove();
       }
     }
   };
